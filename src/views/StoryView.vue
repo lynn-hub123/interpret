@@ -39,8 +39,8 @@
           </span>
         </div>
 
-        <!-- 聊天界面 -->
-        <template v-else-if="phase === 'chat'">
+        <!-- 聊天界面 / 章末记录回看 -->
+        <template v-else-if="phase === 'chat' || phase === 'record'">
           <header class="head">
             <span class="head-place">{{ scene.place }}</span>
             <span class="head-time">{{ scene.time }}</span>
@@ -109,14 +109,30 @@
             :beat="currentPlayer"
             @commit="onCommit"
           />
+
+          <div v-if="phase === 'record'" class="record-bar">
+            <button class="end-btn" type="button" @click="backToEnd">回到结局</button>
+            <button class="end-btn" type="button" @click="restart">从头再看</button>
+          </div>
         </template>
 
         <!-- 章末 -->
         <div v-else class="end">
           <span class="end-ch">{{ chapter.title }}</span>
           <span class="end-mark">完</span>
-          <p class="end-line">雨还在下。</p>
-          <button class="end-btn" type="button" @click="restart">从头再看</button>
+          <ul v-if="endLines.length" class="end-lines">
+            <li v-for="line in endLines" :key="line">{{ line }}</li>
+          </ul>
+          <ul v-if="endCards.length" class="end-cards">
+            <li v-for="card in endCards" :key="card.title">
+              <StoryIcon v-if="card.event === 'clue'" name="clue" :size="16" class="end-card-icon" />
+              <span>{{ card.title }}</span>
+            </li>
+          </ul>
+          <div class="end-actions">
+            <button class="end-btn" type="button" @click="openRecord">看记录</button>
+            <button class="end-btn" type="button" @click="restart">从头再看</button>
+          </div>
         </div>
       </div>
     </div>
@@ -131,7 +147,8 @@ import { playText, stop as voiceStop } from '../lib/voice.js'
 import { ttsSupported } from '../lib/tts.js'
 import {
   chapter, scenes, speakers, speakerName, lineText,
-  loadStoryState, saveStoryState, resetStoryState
+  loadStoryState, saveStoryState, resetStoryState,
+  beatVisible, beatView, pickEnding, recapCards
 } from '../lib/story.js'
 
 const phase = ref(scenes[0].presentation === 'scene' ? 'intro' : 'chat')
@@ -154,6 +171,8 @@ let seq = 0
 // 回合等待：对方打字 900ms，旁白停顿 620ms
 const TYPING_NPC = 900
 const TYPING_CUE = 620
+// 章末收束：末条消息播完后停一拍再进结算，避免收尾旁白被立刻顶掉
+const END_HOLD = 900
 
 // 旁白里被点名的物件与动作：只标真正出现的那几句
 const BEAT_ICON = {
@@ -161,11 +180,16 @@ const BEAT_ICON = {
   ch01_s2_05: 'roster',
   ch01_s2_09: 'phone',
   ch01_s3_11: 'recorder',
-  ch01_s3_14: 'leave'
+  ch01_s3_16: 'leave'
 }
 
 const scene = computed(() => scenes[sceneIdx.value])
-const currentBeat = computed(() => scene.value.beats[cursor.value] || null)
+const currentBeat = computed(() => {
+  const beat = scene.value.beats[cursor.value] || null
+  return beat ? beatView(beat, flags.value) : null
+})
+const endLines = computed(() => pickEnding(chapter.endings, flags.value)?.lines || [])
+const endCards = computed(() => recapCards(log.value))
 const currentPlayer = computed(() =>
   phase.value === 'chat' && composing.value && currentBeat.value?.kind === 'player'
     ? currentBeat.value
@@ -214,9 +238,18 @@ function pushBeat(beat) {
   save()
 }
 
+// 条件 beat（when 不命中）整条跳过，不占位
+function skipHidden() {
+  const beats = scene.value.beats
+  while (cursor.value < beats.length && !beatVisible(beats[cursor.value], flags.value)) {
+    cursor.value += 1
+  }
+}
+
 function pump() {
   clearTimer()
   if (phase.value !== 'chat' || sceneDone) return
+  skipHidden()
   const beat = currentBeat.value
   if (!beat) { finishScene(); return }
   if (beat.kind === 'player') {
@@ -240,6 +273,7 @@ function flush() {
   clearTimer()
   typing.value = ''
   while (phase.value === 'chat') {
+    skipHidden()
     const beat = currentBeat.value
     if (!beat) { finishScene(); return }
     if (beat.kind === 'player') {
@@ -260,7 +294,12 @@ function finishScene() {
   if (sceneIdx.value + 1 < scenes.length) {
     timer = setTimeout(nextScene, 800)
   } else {
-    phase.value = 'end'
+    // 最后一条已经进消息流，留一拍让玩家看到再翻结算页
+    timer = setTimeout(() => {
+      timer = null
+      phase.value = 'end'
+      save()
+    }, END_HOLD)
     save()
   }
 }
@@ -361,6 +400,14 @@ function restart() {
   if (phase.value === 'chat') pump()
 }
 
+function openRecord() {
+  if (phase.value === 'end') phase.value = 'record'
+}
+
+function backToEnd() {
+  if (phase.value === 'record') phase.value = 'end'
+}
+
 async function speak(m) {
   if (speakingId.value === m.uid) {
     voiceStop()
@@ -390,9 +437,10 @@ onMounted(() => {
     cursor.value = Number.isInteger(saved.cursor) ? saved.cursor : 0
     flags.value = saved.flags && typeof saved.flags === 'object' ? saved.flags : {}
     log.value = saved.log
-    if (saved.phase === 'end') { phase.value = 'end'; return }
+    if (saved.phase === 'end' || saved.phase === 'record') { phase.value = 'end'; return }
     if (saved.phase === 'intro') { phase.value = 'intro'; return }
     phase.value = 'chat'
+    skipHidden()
     if (!currentBeat.value) finishScene()
     else if (currentBeat.value.kind === 'player') { composing.value = true; scrollToEnd() }
     else pump()
@@ -747,8 +795,9 @@ onBeforeUnmount(() => {
   align-items: flex-start;
   justify-content: center;
   gap: 12px;
-  padding: 0 32px;
+  padding: 24px 32px calc(24px + env(safe-area-inset-bottom));
   background: var(--story-bg);
+  overflow-y: auto;
 }
 .end-ch { font-size: 17px; line-height: 26px; color: var(--story-dim); }
 .end-mark {
@@ -757,7 +806,43 @@ onBeforeUnmount(() => {
   line-height: 56px;
   color: var(--story-bright);
 }
-.end-line { margin: 0; font-size: 17px; line-height: 26px; color: var(--story-text); }
+.end-lines {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.end-lines li { font-size: 17px; line-height: 26px; color: var(--story-text); }
+.end-cards {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.end-cards li {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 17px;
+  line-height: 26px;
+  color: var(--story-dim);
+}
+.end-card-icon { flex-shrink: 0; color: var(--story-rose-soft); }
+.end-actions { display: flex; flex-wrap: wrap; gap: 12px; margin-top: 8px; }
+.end-actions .end-btn { margin-top: 0; }
+.record-bar {
+  flex-shrink: 0;
+  display: flex;
+  gap: 12px;
+  padding: 12px 20px calc(12px + env(safe-area-inset-bottom));
+  border-top: 1px solid var(--story-line);
+  background: var(--story-input);
+}
+.record-bar .end-btn { margin-top: 0; }
 .end-btn {
   margin-top: 16px;
   padding: 8px 16px;

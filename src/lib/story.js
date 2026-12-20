@@ -54,7 +54,67 @@ function build(chapterData, speakersData) {
     return scene?.presentation === 'scene'
   }
 
-  return { chapter, scenes, speakers, speakerName, lineText, isPlayerBeat, hasSceneIntro }
+  return {
+    chapter, scenes, speakers, speakerName, lineText, isPlayerBeat, hasSceneIntro
+  }
+}
+
+/* ---------------- 状态条件：when / variants / endings ----------------
+   when 形态：{ "flag": true|false|"值", "all": [when…], "any": [when…] }
+   缺省或空对象 = 命中；flag 未落账按 false 处理。 */
+
+export function whenMatches(when, flags) {
+  if (!when || typeof when !== 'object') return true
+  if (Array.isArray(when)) return when.every((item) => whenMatches(item, flags))
+  if (Array.isArray(when.all) && !when.all.every((item) => whenMatches(item, flags))) return false
+  if (Array.isArray(when.any) && !when.any.some((item) => whenMatches(item, flags))) return false
+  return Object.keys(when).every((key) => {
+    if (key === 'all' || key === 'any') return true
+    const want = when[key]
+    const got = flags ? flags[key] : undefined
+    if (want === true) return got === true
+    if (want === false) return got !== true
+    return got === want
+  })
+}
+
+// beat 是否出现在这一遍里（when 不命中就整条跳过，不占位）
+export function beatVisible(beat, flags) {
+  return !!beat && whenMatches(beat.when, flags)
+}
+
+// 多版本台词：按顺序取第一条命中的 variants，否则 default，否则原文
+export function beatView(beat, flags) {
+  if (!beat) return null
+  if (Array.isArray(beat.variants)) {
+    const hit = beat.variants.find((v) => whenMatches(v.when, flags))
+    if (hit && hit.text) return { ...beat, text: hit.text }
+    if (beat.default && beat.default.text) return { ...beat, text: beat.default.text }
+  }
+  return beat
+}
+
+// 结局：优先级数字小的先命中，必须留一条无 when 的兜底
+export function pickEnding(endings, flags) {
+  if (!Array.isArray(endings)) return null
+  const list = endings.filter((e) => e && e.id).slice().sort(
+    (a, b) => (Number(a.priority) || 0) - (Number(b.priority) || 0)
+  )
+  return list.find((e) => whenMatches(e.when, flags)) || null
+}
+
+// 结算页的线索回顾：按出现顺序去重的事件卡
+export function recapCards(log) {
+  const seen = new Set()
+  const cards = []
+  for (const message of Array.isArray(log) ? log : []) {
+    if (message?.kind !== 'event' || !message.card) continue
+    const key = `${message.event}:${message.card.title}`
+    if (seen.has(key)) continue
+    seen.add(key)
+    cards.push({ event: message.event, title: message.card.title, meta: message.card.meta || '' })
+  }
+  return cards
 }
 
 const chapterModules = import.meta.glob('../data/story-import/ch01.json', { eager: true })

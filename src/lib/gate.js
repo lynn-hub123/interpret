@@ -87,6 +87,13 @@ const NEGATORS = new Set([
   'without', 'nor', 'neither', 'refuse', 'refused', "n't"
 ])
 
+// 不含否定词、但整句就是否认的说法：按否定极性处理
+const IMPLICIT_NEGATIVES = [
+  /\bwrong (?:number|person)\b/,
+  /\bno such (?:person|name|number)\b/,
+  /\bmistaken\b/
+]
+
 const ZH_NEGATORS = /[不没別别未无非]/
 
 function expandContractions(text) {
@@ -140,6 +147,7 @@ export function detectPolarity(text) {
   for (const clause of clauses) {
     const words = expandContractions(clause).replace(/[^a-z0-9\u4e00-\u9fff\s]/g, ' ').split(/\s+/)
     if (words.some(w => NEGATORS.has(w))) return 'negative'
+    if (IMPLICIT_NEGATIVES.some(re => re.test(clause))) return 'negative'
     if (ZH_NEGATORS.test(clause)) return 'negative'
   }
   return 'positive'
@@ -159,6 +167,20 @@ function containsPhrase(textTokens, phrase) {
   return false
 }
 
+// accept 支持正则写法：/pattern/flags 或 RegExp 实例，跑在规范化后的整句上
+export function asPattern(value) {
+  if (value instanceof RegExp) return value
+  const s = String(value == null ? '' : value)
+  if (s.length < 3 || s[0] !== '/') return null
+  const end = s.lastIndexOf('/')
+  if (end <= 0) return null
+  try {
+    return new RegExp(s.slice(1, end), s.slice(end + 1))
+  } catch {
+    return null
+  }
+}
+
 function numberHit(value, textTokens) {
   const want = Array.isArray(value) ? value : [value]
   return want.some(v => {
@@ -172,7 +194,10 @@ function numberHit(value, textTokens) {
 function slotHit(slot, value, textTokens, raw) {
   if (slot === 'quantity') return numberHit(value, textTokens)
   const list = Array.isArray(value) ? value : [value]
+  const flat = normalize(raw)
   return list.some(v => {
+    const pattern = asPattern(v)
+    if (pattern) return pattern.test(flat)
     const phrase = String(v)
     // 中文 accept 直接按子串比对（本章全为 zh2en，此分支仅兜底）
     if (/[\u4e00-\u9fff]/.test(phrase) && !/^[a-z0-9\s]+$/.test(phrase)) {
